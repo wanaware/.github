@@ -79,8 +79,110 @@ on:
         type: boolean
 
 jobs:
+  # Decides how this service is deployed before anything is built.
+  #   core_service: the deployment is one of the 7 Core services (static map below).
+  #   mode: restart - the Deployment exists in its own namespace (old clusters, every non-Core service).
+  #         core    - it does not, and core/core exists in CORE_NAMESPACE: a Threeport cluster
+  #                   (dev-01, stage-01, prod-01 after cutover), where the wanaware-operator owns it.
+  #         none    - deploy_type is not gke.
+  # Core on a Threeport cluster always runs an image from the shared Core repository
+  # (CORE_IMAGE_REPOSITORY, default wanaware-core-shared/threeport): built and pushed there on a
+  # merge to dev, promoted without a rebuild on stage/prod by pinning that repository's :latest.
+  target:
+    name: Resolve Deploy Target
+    runs-on: >-
+      ${{ inputs.runner != '' && inputs.runner
+       || inputs.environment_name == 'production' && 'arc-shared-prod'
+       || inputs.environment_name == 'staging' && 'arc-shared-stage'
+       || 'arc-shared-dev' }}
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      core_service: ${{ steps.detect.outputs.core_service }}
+      mode: ${{ steps.detect.outputs.mode }}
+      field: ${{ steps.detect.outputs.field }}
+    steps:
+      - name: Authenticate with GCP
+        if: ${{ inputs.deploy_type == 'gke' }}
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+
+      - name: Get GKE Credentials
+        if: ${{ inputs.deploy_type == 'gke' }}
+        uses: google-github-actions/get-gke-credentials@3da1e46a907576cefaa90c484278bb5b259dd395 # v3.0.0
+        with:
+          cluster_name: ${{ env.CLUSTER_NAME }}
+          location: ${{ env.CLUSTER_REGION }}
+          project_id: ${{ env.GCP_PROJECT }}
+
+      - name: Detect the deploy mode
+        id: detect
+        env:
+          DEPLOY_TYPE: ${{ inputs.deploy_type }}
+          DEPLOYMENT: ${{ inputs.deployment_name }}
+          NAMESPACE: ${{ inputs.namespace }}
+        run: |
+          set -euo pipefail
+          case "$DEPLOYMENT" in
+            user-auth-deployment)                 FIELD='["userAuthentication"]' ;;
+            function-integrator-deployment)       FIELD='["functionIntegrator"]' ;;
+            subscription-manager-deployment)      FIELD='["subscriptionManager"]' ;;
+            invoice-worker-deployment)            FIELD='["subscriptionManager","invoiceWorker"]' ;;
+            notification-manager-deployment)      FIELD='["notificationManager"]' ;;
+            dead-letter-queue-service-deployment) FIELD='["deadLetterQueueService"]' ;;
+            task-scheduler-deployment)            FIELD='["taskScheduler"]' ;;
+            *)                                    FIELD='' ;;
+          esac
+          CORE_SERVICE=false
+          if [ -n "$FIELD" ]; then CORE_SERVICE=true; fi
+
+          MODE=none
+          if [ "$DEPLOY_TYPE" = "gke" ]; then
+            CORE_NS="${CORE_NAMESPACE:-wanaware-core}"
+            if kubectl get deployment "$DEPLOYMENT" -n "$NAMESPACE" >/dev/null 2>&1; then
+              MODE=restart
+            elif [ -n "$FIELD" ] && kubectl get core core -n "$CORE_NS" >/dev/null 2>&1; then
+              MODE=core
+            else
+              echo "::error::deployment/$DEPLOYMENT not found in namespace $NAMESPACE, and it is not a Core service on this cluster"
+              exit 1
+            fi
+          fi
+
+          echo "core_service=$CORE_SERVICE mode=$MODE"
+          {
+            echo "core_service=$CORE_SERVICE"
+            echo "mode=$MODE"
+            echo "field=$FIELD"
+          } >> "$GITHUB_OUTPUT"
+
+  # A Core service merged to dev is built once, scanned, and pushed to the shared Core
+  # repository before deploy pins it. Required: a failure here fails the run. stage and prod
+  # never build Core for that repository; they promote its :latest.
+  push-core-image:
+    name: Build Core Image to Shared Registry
+    needs: target
+    if: ${{ needs.target.outputs.core_service == 'true' && inputs.environment_name == 'development' && inputs.deploy_type != 'release-only' }}
+    uses: WanAware/.github/.github/workflows/shared-registry-push.yaml@prod
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      runner: ${{ inputs.runner }}
+      environment_name: ${{ inputs.environment_name }}
+      image_path: ${{ inputs.image_path }}
+      docker_context: ${{ inputs.docker_context }}
+      dockerfile_path: ${{ inputs.dockerfile_path }}
+      core: true
+
   deploy:
     name: Build, Publish, and Deploy
+    needs: [target, push-core-image]
+    # push-core-image is skipped for everything but a Core service on dev; deploy still runs then.
+    if: ${{ !cancelled() && needs.target.result == 'success' && (needs.push-core-image.result == 'success' || needs.push-core-image.result == 'skipped') }}
     # In-house ARC runners by default. The env comes from environment_name (which the caller
     # already derives from its branch: dev->development, stage->staging, prod->production), so a
     # merge to dev runs on wanaware-core-dev's cluster, stage on stage, prod on prod. `runner` is
@@ -107,6 +209,8 @@ jobs:
     env:
       DOCKER_BUILD_SUMMARY: "false"
       DOCKER_BUILD_RECORD_UPLOAD: "false"
+      # No env-registry build for a Core service on a Threeport cluster: it runs the shared image.
+      BUILD_IMAGE: ${{ inputs.deploy_type != 'release-only' && needs.target.outputs.mode != 'core' }}
 
     steps:
       - name: Checkout code
@@ -124,7 +228,7 @@ jobs:
           project_id: ${{ env.GCP_PROJECT }}
 
       - name: Configure Docker to use the gcloud command-line tool as a credential helper
-        if: ${{ inputs.deploy_type != 'release-only' }}
+        if: ${{ env.BUILD_IMAGE == 'true' }}
         run: gcloud auth configure-docker ${{ env.GCP_REGISTRY }}
 
       # This workflow no longer carries runtime env vars. There is no env-file
@@ -141,7 +245,7 @@ jobs:
       # no Docker daemon and nothing privileged. A non-ARC runner (the runner_label
       # escape hatch) has no sidecar and gets buildx's default driver instead.
       - name: Select the image builder
-        if: ${{ inputs.deploy_type != 'release-only' }}
+        if: ${{ env.BUILD_IMAGE == 'true' }}
         id: builder
         run: |
           if [ -n "${BUILDKIT_HOST:-}" ]; then
@@ -152,7 +256,7 @@ jobs:
           fi
 
       - name: Set up the image builder
-        if: ${{ inputs.deploy_type != 'release-only' }}
+        if: ${{ env.BUILD_IMAGE == 'true' }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: ${{ steps.builder.outputs.driver }}
@@ -161,7 +265,7 @@ jobs:
       # Built to a tarball rather than loaded into a daemon: Trivy scans the file, and
       # only a clean image is pushed (the push step rebuilds from the warm cache).
       - name: Build Docker image
-        if: ${{ inputs.deploy_type != 'release-only' }}
+        if: ${{ env.BUILD_IMAGE == 'true' }}
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -174,7 +278,7 @@ jobs:
             GIT_SHA=${{ github.sha }}
 
       - name: Run Trivy vulnerability scanner on image
-        if: ${{ inputs.deploy_type != 'release-only' }}
+        if: ${{ env.BUILD_IMAGE == 'true' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: "image"
@@ -186,7 +290,7 @@ jobs:
           exit-code: "1"
 
       - name: Push Docker image
-        if: ${{ inputs.deploy_type != 'release-only' }}
+        if: ${{ env.BUILD_IMAGE == 'true' }}
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -213,51 +317,61 @@ jobs:
       # Deployment consumes it via envFrom, so the rollout below is all CI needs
       # to do — the restarted pods pick up whatever Keeper currently holds.
       #
-      # On a Threeport cluster (dev-01) the Core services (UAS, FI, SM, invoice-worker, NM,
-      # DLQ, task-scheduler) are owned by the wanaware-operator in CORE_NAMESPACE, not by a
-      # Deployment in their own namespace. There the image just pushed is pinned by digest on
-      # the Core custom resource, and the operator rolls the Deployment. Everything else, and
-      # every cluster without that Deployment's own namespace copy, keeps the restart.
+      # mode=core (a Core service on a Threeport cluster, see the target job): the
+      # wanaware-operator owns the Deployment in CORE_NAMESPACE. The shared Core image is pinned
+      # by digest on core/core and the operator rolls it:
+      #   dev        - the image push-core-image just built and pushed;
+      #   stage/prod - the shared repository's current :latest, no build (promotion).
+      # Everything else (mode=restart) keeps the plain restart of its own Deployment.
       - name: Rollout restart (GKE)
         if: ${{ inputs.deploy_type == 'gke' }}
         env:
+          MODE: ${{ needs.target.outputs.mode }}
+          FIELD: ${{ needs.target.outputs.field }}
+          ENVIRONMENT_NAME: ${{ inputs.environment_name }}
           DEPLOYMENT: ${{ inputs.deployment_name }}
           NAMESPACE: ${{ inputs.namespace }}
           IMAGE_PATH: ${{ inputs.image_path }}
-          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+          PUSHED_IMAGE: ${{ needs.push-core-image.outputs.image }}
+          PUSHED_DIGEST: ${{ needs.push-core-image.outputs.digest }}
+          PUSHED_TAG: ${{ needs.push-core-image.outputs.tag }}
         run: |
           set -euo pipefail
-          if kubectl get deployment "$DEPLOYMENT" -n "$NAMESPACE" >/dev/null 2>&1; then
+          if [ "$MODE" != "core" ]; then
             kubectl rollout restart "deployment/$DEPLOYMENT" -n "$NAMESPACE"
             exit 0
           fi
 
           CORE_NS="${CORE_NAMESPACE:-wanaware-core}"
-          case "$DEPLOYMENT" in
-            user-auth-deployment)                 FIELD='["userAuthentication"]' ;;
-            function-integrator-deployment)       FIELD='["functionIntegrator"]' ;;
-            subscription-manager-deployment)      FIELD='["subscriptionManager"]' ;;
-            invoice-worker-deployment)            FIELD='["subscriptionManager","invoiceWorker"]' ;;
-            notification-manager-deployment)      FIELD='["notificationManager"]' ;;
-            dead-letter-queue-service-deployment) FIELD='["deadLetterQueueService"]' ;;
-            task-scheduler-deployment)            FIELD='["taskScheduler"]' ;;
-            *)                                    FIELD='' ;;
-          esac
-          if [ -z "$FIELD" ] || ! kubectl get core core -n "$CORE_NS" >/dev/null 2>&1; then
-            echo "::error::deployment/$DEPLOYMENT not found in namespace $NAMESPACE, and it is not a Core service on this cluster"
-            exit 1
+          if [ "$ENVIRONMENT_NAME" = "development" ]; then
+            BASE="$PUSHED_IMAGE"
+            DIGEST="$PUSHED_DIGEST"
+            TAG="$PUSHED_TAG"
+            SOURCE="built from this commit"
+          else
+            BASE="${CORE_IMAGE_REPOSITORY:-us-central1-docker.pkg.dev/wanaware-core-shared/threeport}/$IMAGE_PATH"
+            LATEST=$(gcloud artifacts docker images list "$BASE" --include-tags --filter='tags:latest' --format=json)
+            DIGEST=$(echo "$LATEST" | jq -r '[.[] | select(.tags | index("latest"))][0].version // empty')
+            TAG=$(echo "$LATEST" | jq -r '[.[] | select(.tags | index("latest"))][0].tags // [] | map(select(test("^[0-9]{12}$"))) | sort | last // empty')
+            SOURCE="promoted from the shared repository's :latest (no build)"
           fi
-          if [ -z "$IMAGE_DIGEST" ]; then
-            echo "::error::no image digest from the push step"
+          if [ -z "$BASE" ] || [ -z "$DIGEST" ]; then
+            echo "::error::no shared Core image for $IMAGE_PATH (image '$BASE', digest '$DIGEST')"
             exit 1
           fi
 
-          IMAGE="$GCP_REGISTRY/$GCP_PROJECT/$IMAGE_PATH@$IMAGE_DIGEST"
+          IMAGE="$BASE@$DIGEST"
           PATCH=$(jq -cn --argjson f "$FIELD" --arg img "$IMAGE" '{spec: ({} | setpath($f + ["image"]; $img))}')
-          echo "Core service: setting $(echo "$FIELD" | jq -r 'join(".")').image on core/core in $CORE_NS to $IMAGE"
+          echo "Core service: setting $(echo "$FIELD" | jq -r 'join(".")').image on core/core in $CORE_NS to $IMAGE (tag ${TAG:-none}, $SOURCE)"
+          {
+            echo "### Core image"
+            echo ""
+            echo "\`$IMAGE\`, tag \`${TAG:-none}\`: $SOURCE."
+          } >> "$GITHUB_STEP_SUMMARY"
           kubectl patch core core -n "$CORE_NS" --type merge -p "$PATCH"
 
           # The operator updates the Deployment on its next reconcile; wait for it, then the rollout.
+          CURRENT=""
           for _ in $(seq 1 60); do
             CURRENT=$(kubectl get deployment "$DEPLOYMENT" -n "$CORE_NS" -o jsonpath='{.spec.template.spec.containers[*].image}')
             case " $CURRENT " in *" $IMAGE "*) break ;; esac
@@ -408,11 +522,14 @@ jobs:
   #
   # Opt-in via push_to_shared_registry. `always()` means this runs even if the
   # deploy job fails, and no step here can fail the overall run (every step is
-  # continue-on-error).
+  # continue-on-error). A Core service on dev skips it: push-core-image already pushed that image,
+  # required, to the same repository. On stage/prod the *_SHARED values point at the old
+  # wanaware-platform-shared project, never at the shared Core repository, so this side push
+  # cannot move the :latest that stage/prod promote.
   push-to-shared-registry:
     name: Push Image to Shared Registry
-    needs: deploy
-    if: ${{ always() && inputs.push_to_shared_registry && inputs.deploy_type != 'release-only' }}
+    needs: [target, deploy]
+    if: ${{ always() && inputs.push_to_shared_registry && inputs.deploy_type != 'release-only' && !(needs.target.outputs.core_service == 'true' && inputs.environment_name == 'development') }}
     uses: WanAware/.github/.github/workflows/shared-registry-push.yaml@prod
     permissions:
       contents: read

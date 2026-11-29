@@ -3,6 +3,14 @@ name: Push Image to Shared Registry
 # Builds the service image and pushes it to the shared GCP project so the
 # wanaware-operator can pull and run it.
 #
+# Two modes:
+#   - default (core: false): the opt-in, best-effort side push described below, to
+#     GCP_REGISTRY_SHARED/GCP_PROJECT_SHARED/GCP_REPOSITORY_SHARED.
+#   - core: true: the build a Core service on dev runs from (deployment.yaml push-core-image).
+#     Required, Trivy-gated, pushed to the shared Core repository CORE_IMAGE_REPOSITORY
+#     (default wanaware-core-shared/threeport), and the pushed digest is returned so the
+#     deploy pins exactly this image. Nothing below about continue-on-error applies to it.
+#
 # This workflow is deliberately standalone and completely isolated from
 # deployment.yaml's build/deploy path:
 #   - It runs as its own job on its own runner, so the gcloud credentials and
@@ -46,14 +54,29 @@ on:
         required: false
         default: 'Dockerfile'
         type: string
+      core:
+        description: 'Core service build: required, Trivy-gated, pushed to the shared Core repository (CORE_IMAGE_REPOSITORY)'
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      image:
+        description: 'Image pushed, without tag or digest'
+        value: ${{ jobs.push-to-shared.outputs.image }}
+      digest:
+        description: 'Digest of the pushed image (empty if the push failed)'
+        value: ${{ jobs.push-to-shared.outputs.digest }}
+      tag:
+        description: 'Timestamp tag pushed next to :latest'
+        value: ${{ jobs.push-to-shared.outputs.tag }}
 
 jobs:
   push-to-shared:
     name: Build and Push to Shared Registry
     # Belt-and-braces: every step is already continue-on-error, and this makes
     # the whole job non-fatal too, so nothing here can ever turn a service's
-    # deploy run red.
-    continue-on-error: true
+    # deploy run red. A core build is the opposite: every failure is fatal.
+    continue-on-error: ${{ !inputs.core }}
     runs-on: >-
       ${{ inputs.runner != '' && inputs.runner
        || inputs.environment_name == 'production' && 'arc-shared-prod'
@@ -68,6 +91,11 @@ jobs:
       contents: read
       id-token: write
 
+    outputs:
+      image: ${{ steps.target.outputs.image }}
+      digest: ${{ steps.build_push.outputs.digest }}
+      tag: ${{ steps.timestamp.outputs.value }}
+
     # Keeps GH_ACCESS_TOKEN (a build-arg) out of build-push-action's job summary and
     # build-record artifact. See the matching block in deployment.yaml.
     env:
@@ -76,36 +104,54 @@ jobs:
 
     steps:
       - name: Checkout code
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.core }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Authenticate with GCP Shared Account
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.core }}
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
           workload_identity_provider: ${{ env.GCP_WORKLOAD_IDENTITY_PROVIDER_SHARED }}
           service_account: ${{ env.GCP_SERVICE_ACCOUNT_SHARED }}
 
       - name: Set up gcloud for GCP Shared Account
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.core }}
         uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
         with:
           project_id: ${{ env.GCP_PROJECT_SHARED }}
 
+      - name: Resolve the target image
+        id: target
+        continue-on-error: ${{ !inputs.core }}
+        env:
+          CORE: ${{ inputs.core }}
+          IMAGE_PATH: ${{ inputs.image_path }}
+        run: |
+          set -euo pipefail
+          if [ "$CORE" = "true" ]; then
+            REPO="${CORE_IMAGE_REPOSITORY:-us-central1-docker.pkg.dev/wanaware-core-shared/threeport}"
+          else
+            # GCP_REPOSITORY_SHARED (from the env's ci-workload Keeper record) picks the Artifact
+            # Registry repository; envs that don't set it keep wanaware-platform.
+            REPO="$GCP_REGISTRY_SHARED/$GCP_PROJECT_SHARED/${GCP_REPOSITORY_SHARED:-wanaware-platform}"
+          fi
+          echo "registry=${REPO%%/*}" >> "$GITHUB_OUTPUT"
+          echo "image=$REPO/$IMAGE_PATH" >> "$GITHUB_OUTPUT"
+
       - name: Configure Docker for GCP Shared Registry
-        continue-on-error: true
-        run: gcloud auth configure-docker ${{ env.GCP_REGISTRY_SHARED }}
+        continue-on-error: ${{ !inputs.core }}
+        run: gcloud auth configure-docker ${{ steps.target.outputs.registry }}
 
       - name: Compute timestamp tag
         id: timestamp
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.core }}
         run: echo "value=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_OUTPUT"
 
       # ARC runners build through the pod's rootless BuildKit sidecar ($BUILDKIT_HOST):
       # no Docker daemon and nothing privileged. A non-ARC runner (the runner_label
       # escape hatch) has no sidecar and gets buildx's default driver instead.
       - name: Select the image builder
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.core }}
         id: builder
         run: |
           if [ -n "${BUILDKIT_HOST:-}" ]; then
@@ -116,25 +162,49 @@ jobs:
           fi
 
       - name: Set up the image builder
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.core }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: ${{ steps.builder.outputs.driver }}
           endpoint: ${{ steps.builder.outputs.endpoint }}
 
+      # Core only: the image Core runs everywhere is scanned before it is pushed, like
+      # deployment.yaml's own build. Built to a tarball; the push below reuses the warm cache.
+      - name: Build image for the scan
+        if: ${{ inputs.core }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.docker_context }}
+          file: ${{ inputs.docker_context }}/${{ inputs.dockerfile_path }}
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+          tags: ${{ steps.target.outputs.image }}:latest
+          build-args: |
+            GH_ACCESS_TOKEN=${{ env.GH_ACCESS_TOKEN }}
+            GIT_SHA=${{ github.sha }}
+
+      - name: Run Trivy vulnerability scanner on image
+        if: ${{ inputs.core }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          input: ${{ runner.temp }}/image.tar
+          version: "v0.76.2"
+          ignore-unfixed: true
+          format: "table"
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+
       - name: Build and push image to GCP Shared Registry
         id: build_push
-        continue-on-error: true
+        continue-on-error: ${{ !inputs.core }}
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ inputs.docker_context }}
           file: ${{ inputs.docker_context }}/${{ inputs.dockerfile_path }}
           push: true
-          # GCP_REPOSITORY_SHARED (from the env's ci-workload Keeper record) picks the Artifact
-          # Registry repository; envs that don't set it keep wanaware-platform.
           tags: |
-            ${{ env.GCP_REGISTRY_SHARED }}/${{ env.GCP_PROJECT_SHARED }}/${{ env.GCP_REPOSITORY_SHARED || 'wanaware-platform' }}/${{ inputs.image_path }}:latest
-            ${{ env.GCP_REGISTRY_SHARED }}/${{ env.GCP_PROJECT_SHARED }}/${{ env.GCP_REPOSITORY_SHARED || 'wanaware-platform' }}/${{ inputs.image_path }}:${{ steps.timestamp.outputs.value }}
+            ${{ steps.target.outputs.image }}:latest
+            ${{ steps.target.outputs.image }}:${{ steps.timestamp.outputs.value }}
           build-args: |
             GH_ACCESS_TOKEN=${{ env.GH_ACCESS_TOKEN }}
             GIT_SHA=${{ github.sha }}
@@ -147,13 +217,16 @@ jobs:
         if: ${{ always() }}
         continue-on-error: true
         env:
-          IMAGE_PATH: ${{ inputs.image_path }}
+          BASE: ${{ steps.target.outputs.image }}
           TIMESTAMP_TAG: ${{ steps.timestamp.outputs.value }}
           PUSH_OUTCOME: ${{ steps.build_push.outcome }}
+          DIGEST: ${{ steps.build_push.outputs.digest }}
+          CORE: ${{ inputs.core }}
         run: |
-          BASE="$GCP_REGISTRY_SHARED/$GCP_PROJECT_SHARED/${GCP_REPOSITORY_SHARED:-wanaware-platform}/$IMAGE_PATH"
           if [[ "$PUSH_OUTCOME" == "success" ]]; then
-            echo "Pushed to shared registry: $BASE:latest, $BASE:$TIMESTAMP_TAG" >> "$GITHUB_STEP_SUMMARY"
+            echo "Pushed to shared registry: $BASE:latest, $BASE:$TIMESTAMP_TAG ($DIGEST)" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "$CORE" == "true" ]]; then
+            echo "::error title=Core image push failed::Could not build, scan or push $BASE (push outcome: $PUSH_OUTCOME). The Core deploy does not run."
           else
             echo "::warning title=Shared registry push failed::Could not push $BASE:latest / $BASE:$TIMESTAMP_TAG (outcome: $PUSH_OUTCOME). The service deploy was NOT affected, but the shared image may now be stale."
             {

@@ -85,9 +85,9 @@ jobs:
   #         core    - it does not, and core/core exists in CORE_NAMESPACE: a Threeport cluster
   #                   (dev-01, stage-01, prod-01 after cutover), where the wanaware-operator owns it.
   #         none    - deploy_type is not gke.
-  # Core on a Threeport cluster always runs an image from the shared Core repository
-  # (CORE_IMAGE_REPOSITORY, default wanaware-core-shared/threeport): built and pushed there on a
-  # merge to dev, promoted without a rebuild on stage/prod by pinning that repository's :latest.
+  # Core on a Threeport cluster always runs its image from the shared Core repository
+  # (CORE_IMAGE_REPOSITORY, default wanaware-core-shared/threeport), never from the env registry:
+  # push-core-image pushes this commit's build there first, and deploy pins that digest.
   target:
     name: Resolve Deploy Target
     runs-on: >-
@@ -159,13 +159,13 @@ jobs:
             echo "field=$FIELD"
           } >> "$GITHUB_OUTPUT"
 
-  # A Core service merged to dev is built once, scanned, and pushed to the shared Core
-  # repository before deploy pins it. Required: a failure here fails the run. stage and prod
-  # never build Core for that repository; they promote its :latest.
+  # A Core service on a Threeport cluster (any env) pushes this commit's image to the shared Core
+  # repository before deploy, so deploy can pin it. Required: a failure here fails the run and
+  # nothing is pinned. The env-registry build in deploy still runs as before.
   push-core-image:
-    name: Build Core Image to Shared Registry
+    name: Push Core Image to Shared Registry
     needs: target
-    if: ${{ needs.target.outputs.core_service == 'true' && inputs.environment_name == 'development' && inputs.deploy_type != 'release-only' }}
+    if: ${{ needs.target.outputs.mode == 'core' && inputs.deploy_type != 'release-only' }}
     uses: WanAware/.github/.github/workflows/shared-registry-push.yaml@prod
     permissions:
       contents: read
@@ -181,7 +181,7 @@ jobs:
   deploy:
     name: Build, Publish, and Deploy
     needs: [target, push-core-image]
-    # push-core-image is skipped for everything but a Core service on dev; deploy still runs then.
+    # push-core-image is skipped for everything but a Core service on a Threeport cluster.
     if: ${{ !cancelled() && needs.target.result == 'success' && (needs.push-core-image.result == 'success' || needs.push-core-image.result == 'skipped') }}
     # In-house ARC runners by default. The env comes from environment_name (which the caller
     # already derives from its branch: dev->development, stage->staging, prod->production), so a
@@ -209,8 +209,6 @@ jobs:
     env:
       DOCKER_BUILD_SUMMARY: "false"
       DOCKER_BUILD_RECORD_UPLOAD: "false"
-      # No env-registry build for a Core service on a Threeport cluster: it runs the shared image.
-      BUILD_IMAGE: ${{ inputs.deploy_type != 'release-only' && needs.target.outputs.mode != 'core' }}
 
     steps:
       - name: Checkout code
@@ -228,7 +226,7 @@ jobs:
           project_id: ${{ env.GCP_PROJECT }}
 
       - name: Configure Docker to use the gcloud command-line tool as a credential helper
-        if: ${{ env.BUILD_IMAGE == 'true' }}
+        if: ${{ inputs.deploy_type != 'release-only' }}
         run: gcloud auth configure-docker ${{ env.GCP_REGISTRY }}
 
       # This workflow no longer carries runtime env vars. There is no env-file
@@ -245,7 +243,7 @@ jobs:
       # no Docker daemon and nothing privileged. A non-ARC runner (the runner_label
       # escape hatch) has no sidecar and gets buildx's default driver instead.
       - name: Select the image builder
-        if: ${{ env.BUILD_IMAGE == 'true' }}
+        if: ${{ inputs.deploy_type != 'release-only' }}
         id: builder
         run: |
           if [ -n "${BUILDKIT_HOST:-}" ]; then
@@ -256,7 +254,7 @@ jobs:
           fi
 
       - name: Set up the image builder
-        if: ${{ env.BUILD_IMAGE == 'true' }}
+        if: ${{ inputs.deploy_type != 'release-only' }}
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: ${{ steps.builder.outputs.driver }}
@@ -265,7 +263,7 @@ jobs:
       # Built to a tarball rather than loaded into a daemon: Trivy scans the file, and
       # only a clean image is pushed (the push step rebuilds from the warm cache).
       - name: Build Docker image
-        if: ${{ env.BUILD_IMAGE == 'true' }}
+        if: ${{ inputs.deploy_type != 'release-only' }}
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -278,7 +276,7 @@ jobs:
             GIT_SHA=${{ github.sha }}
 
       - name: Run Trivy vulnerability scanner on image
-        if: ${{ env.BUILD_IMAGE == 'true' }}
+        if: ${{ inputs.deploy_type != 'release-only' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: "image"
@@ -290,7 +288,7 @@ jobs:
           exit-code: "1"
 
       - name: Push Docker image
-        if: ${{ env.BUILD_IMAGE == 'true' }}
+        if: ${{ inputs.deploy_type != 'release-only' }}
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -318,17 +316,15 @@ jobs:
       # to do — the restarted pods pick up whatever Keeper currently holds.
       #
       # mode=core (a Core service on a Threeport cluster, see the target job): the
-      # wanaware-operator owns the Deployment in CORE_NAMESPACE. The shared Core image is pinned
-      # by digest on core/core and the operator rolls it:
-      #   dev        - the image push-core-image just built and pushed;
-      #   stage/prod - the shared repository's current :latest, no build (promotion).
+      # wanaware-operator owns the Deployment in CORE_NAMESPACE. The image push-core-image just
+      # pushed to the shared Core repository is pinned by digest on core/core, and the operator
+      # rolls the Deployment. A Core image from any other registry is refused.
       # Everything else (mode=restart) keeps the plain restart of its own Deployment.
       - name: Rollout restart (GKE)
         if: ${{ inputs.deploy_type == 'gke' }}
         env:
           MODE: ${{ needs.target.outputs.mode }}
           FIELD: ${{ needs.target.outputs.field }}
-          ENVIRONMENT_NAME: ${{ inputs.environment_name }}
           DEPLOYMENT: ${{ inputs.deployment_name }}
           NAMESPACE: ${{ inputs.namespace }}
           IMAGE_PATH: ${{ inputs.image_path }}
@@ -343,30 +339,23 @@ jobs:
           fi
 
           CORE_NS="${CORE_NAMESPACE:-wanaware-core}"
-          if [ "$ENVIRONMENT_NAME" = "development" ]; then
-            BASE="$PUSHED_IMAGE"
-            DIGEST="$PUSHED_DIGEST"
-            TAG="$PUSHED_TAG"
-            SOURCE="built from this commit"
-          else
-            BASE="${CORE_IMAGE_REPOSITORY:-us-central1-docker.pkg.dev/wanaware-core-shared/threeport}/$IMAGE_PATH"
-            LATEST=$(gcloud artifacts docker images list "$BASE" --include-tags --filter='tags:latest' --format=json)
-            DIGEST=$(echo "$LATEST" | jq -r '[.[] | select(.tags | index("latest"))][0].version // empty')
-            TAG=$(echo "$LATEST" | jq -r '[.[] | select(.tags | index("latest"))][0].tags // [] | map(select(test("^[0-9]{12}$"))) | sort | last // empty')
-            SOURCE="promoted from the shared repository's :latest (no build)"
-          fi
-          if [ -z "$BASE" ] || [ -z "$DIGEST" ]; then
-            echo "::error::no shared Core image for $IMAGE_PATH (image '$BASE', digest '$DIGEST')"
+          if [ -z "$PUSHED_IMAGE" ] || [ -z "$PUSHED_DIGEST" ]; then
+            echo "::error::no shared Core image from push-core-image (image '$PUSHED_IMAGE', digest '$PUSHED_DIGEST')"
             exit 1
           fi
+          # Core on a Threeport cluster only ever runs images from wanaware-core-shared.
+          case "$PUSHED_IMAGE" in
+            *-docker.pkg.dev/wanaware-core-shared/*) ;;
+            *) echo "::error::refusing to pin $PUSHED_IMAGE: Core images on a Threeport cluster must come from wanaware-core-shared"; exit 1 ;;
+          esac
 
-          IMAGE="$BASE@$DIGEST"
+          IMAGE="$PUSHED_IMAGE@$PUSHED_DIGEST"
           PATCH=$(jq -cn --argjson f "$FIELD" --arg img "$IMAGE" '{spec: ({} | setpath($f + ["image"]; $img))}')
-          echo "Core service: setting $(echo "$FIELD" | jq -r 'join(".")').image on core/core in $CORE_NS to $IMAGE (tag ${TAG:-none}, $SOURCE)"
+          echo "Core service: setting $(echo "$FIELD" | jq -r 'join(".")').image on core/core in $CORE_NS to $IMAGE (tag ${PUSHED_TAG:-none})"
           {
             echo "### Core image"
             echo ""
-            echo "\`$IMAGE\`, tag \`${TAG:-none}\`: $SOURCE."
+            echo "\`$IMAGE\` (tag \`${PUSHED_TAG:-none}\`), pinned on core/core in $CORE_NS."
           } >> "$GITHUB_STEP_SUMMARY"
           kubectl patch core core -n "$CORE_NS" --type merge -p "$PATCH"
 
@@ -522,14 +511,12 @@ jobs:
   #
   # Opt-in via push_to_shared_registry. `always()` means this runs even if the
   # deploy job fails, and no step here can fail the overall run (every step is
-  # continue-on-error). A Core service on dev skips it: push-core-image already pushed that image,
-  # required, to the same repository. On stage/prod the *_SHARED values point at the old
-  # wanaware-platform-shared project, never at the shared Core repository, so this side push
-  # cannot move the :latest that stage/prod promote.
+  # continue-on-error). A Core service on a Threeport cluster skips it: push-core-image already
+  # pushed that image, required, to the shared Core repository.
   push-to-shared-registry:
     name: Push Image to Shared Registry
     needs: [target, deploy]
-    if: ${{ always() && inputs.push_to_shared_registry && inputs.deploy_type != 'release-only' && !(needs.target.outputs.core_service == 'true' && inputs.environment_name == 'development') }}
+    if: ${{ always() && inputs.push_to_shared_registry && inputs.deploy_type != 'release-only' && needs.target.outputs.mode != 'core' }}
     uses: WanAware/.github/.github/workflows/shared-registry-push.yaml@prod
     permissions:
       contents: read

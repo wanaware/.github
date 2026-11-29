@@ -511,12 +511,13 @@ jobs:
   #
   # Opt-in via push_to_shared_registry. `always()` means this runs even if the
   # deploy job fails, and no step here can fail the overall run (every step is
-  # continue-on-error). A Core service on a Threeport cluster skips it: push-core-image already
-  # pushed that image, required, to the shared Core repository.
+  # continue-on-error). A Core service on a Threeport cluster in development skips it: there the
+  # *_SHARED values name the shared Core repository, which push-core-image already pushed to.
+  # stage/prod keep it (their *_SHARED values name wanaware-platform-shared).
   push-to-shared-registry:
     name: Push Image to Shared Registry
     needs: [target, deploy]
-    if: ${{ always() && inputs.push_to_shared_registry && inputs.deploy_type != 'release-only' && needs.target.outputs.mode != 'core' }}
+    if: ${{ always() && inputs.push_to_shared_registry && inputs.deploy_type != 'release-only' && (needs.target.outputs.mode != 'core' || inputs.environment_name != 'development') }}
     uses: WanAware/.github/.github/workflows/shared-registry-push.yaml@prod
     permissions:
       contents: read

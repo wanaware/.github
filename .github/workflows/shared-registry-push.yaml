@@ -7,7 +7,7 @@ name: Push Image to Shared Registry
 #   - default (core: false): the opt-in, best-effort side push described below, to
 #     GCP_REGISTRY_SHARED/GCP_PROJECT_SHARED/GCP_REPOSITORY_SHARED.
 #   - core: true: the image a Core service on a Threeport cluster runs (deployment.yaml
-#     push-core-image). Required, pushed to the shared Core repository CORE_IMAGE_REPOSITORY
+#     push-core-image). Required, Trivy-gated, pushed to the shared Core repository CORE_IMAGE_REPOSITORY
 #     (default wanaware-core-shared/threeport), and the pushed digest is returned so the
 #     deploy pins exactly this image. Nothing below about continue-on-error applies to it.
 #
@@ -55,7 +55,7 @@ on:
         default: 'Dockerfile'
         type: string
       core:
-        description: 'Core service build: required, pushed to the shared Core repository (CORE_IMAGE_REPOSITORY)'
+        description: 'Core service build: required, Trivy-gated, pushed to the shared Core repository (CORE_IMAGE_REPOSITORY)'
         required: false
         default: false
         type: boolean
@@ -168,6 +168,32 @@ jobs:
           driver: ${{ steps.builder.outputs.driver }}
           endpoint: ${{ steps.builder.outputs.endpoint }}
 
+      # Core only: the image a Threeport cluster runs is scanned before it is published, with the
+      # same settings as deployment.yaml's build. Built to a tarball; the push reuses the cache.
+      - name: Build image for the scan
+        if: ${{ inputs.core }}
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.docker_context }}
+          file: ${{ inputs.docker_context }}/${{ inputs.dockerfile_path }}
+          outputs: type=docker,dest=${{ runner.temp }}/image.tar
+          tags: ${{ steps.target.outputs.image }}:latest
+          build-args: |
+            GH_ACCESS_TOKEN=${{ env.GH_ACCESS_TOKEN }}
+            GIT_SHA=${{ github.sha }}
+
+      - name: Run Trivy vulnerability scanner on image
+        if: ${{ inputs.core }}
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: "image"
+          input: ${{ runner.temp }}/image.tar
+          version: "v0.76.2"
+          ignore-unfixed: true
+          format: "table"
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+
       - name: Build and push image to GCP Shared Registry
         id: build_push
         continue-on-error: ${{ !inputs.core }}
@@ -200,7 +226,7 @@ jobs:
           if [[ "$PUSH_OUTCOME" == "success" ]]; then
             echo "Pushed to shared registry: $BASE:latest, $BASE:$TIMESTAMP_TAG ($DIGEST)" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$CORE" == "true" ]]; then
-            echo "::error title=Core image push failed::Could not build or push $BASE (push outcome: $PUSH_OUTCOME). The Core deploy does not run."
+            echo "::error title=Core image push failed::Could not build, scan or push $BASE (push outcome: $PUSH_OUTCOME). The Core deploy does not run."
           else
             echo "::warning title=Shared registry push failed::Could not push $BASE:latest / $BASE:$TIMESTAMP_TAG (outcome: $PUSH_OUTCOME). The service deploy was NOT affected, but the shared image may now be stale."
             {

@@ -328,7 +328,6 @@ jobs:
           DEPLOYMENT: ${{ inputs.deployment_name }}
           NAMESPACE: ${{ inputs.namespace }}
           IMAGE_PATH: ${{ inputs.image_path }}
-          PUSHED_IMAGE: ${{ needs.push-core-image.outputs.image }}
           PUSHED_DIGEST: ${{ needs.push-core-image.outputs.digest }}
           PUSHED_TAG: ${{ needs.push-core-image.outputs.tag }}
         run: |
@@ -339,8 +338,13 @@ jobs:
           fi
 
           CORE_NS="${CORE_NAMESPACE:-wanaware-core}"
-          if [ -z "$PUSHED_IMAGE" ] || [ -z "$PUSHED_DIGEST" ]; then
-            echo "::error::no shared Core image from push-core-image (image '$PUSHED_IMAGE', digest '$PUSHED_DIGEST')"
+          # The image name is rebuilt here exactly as shared-registry-push.yaml builds it, not
+          # taken from push-core-image's `image` output: GitHub drops a job output that contains
+          # any masked value, and the runner hook masks the env's registry, project and the
+          # service's own name, all of which are in the image name. The digest passes through.
+          PUSHED_IMAGE="${CORE_IMAGE_REPOSITORY:-us-central1-docker.pkg.dev/wanaware-core-shared/threeport}/$IMAGE_PATH"
+          if [ -z "$PUSHED_DIGEST" ]; then
+            echo "::error::no digest from push-core-image for $PUSHED_IMAGE"
             exit 1
           fi
           # Core on a Threeport cluster only ever runs images from wanaware-core-shared.

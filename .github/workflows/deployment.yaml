@@ -229,6 +229,7 @@ jobs:
           set -euo pipefail
           if kubectl get deployment "$DEPLOYMENT" -n "$NAMESPACE" >/dev/null 2>&1; then
             kubectl rollout restart "deployment/$DEPLOYMENT" -n "$NAMESPACE"
+            kubectl rollout status "deployment/$DEPLOYMENT" -n "$NAMESPACE" --timeout=10m
             exit 0
           fi
 
@@ -402,11 +403,14 @@ jobs:
 
   # Read-only smoke tests of every public API host after a staging or production rollout
   # (ISO 27001 A.8.29). Non-mutating only: GET /health and an anonymous GraphQL query that must
-  # be refused. A failure turns the run red after the rollout; it does not roll anything back.
+  # be refused. Starts after the rollout has finished (rollout status). A failure turns the run
+  # red; it does not roll anything back.
   smoke-readonly:
     name: Read-only Smoke Tests
     needs: deploy
-    if: ${{ inputs.deploy_type == 'gke' && (inputs.environment_name == 'staging' || inputs.environment_name == 'production') }}
+    # !cancelled(): a failed release/GCS step after the rollout must not skip the checks. The
+    # suite is read-only, so running it after an earlier failure only reports the env's state.
+    if: ${{ !cancelled() && inputs.deploy_type == 'gke' && (inputs.environment_name == 'staging' || inputs.environment_name == 'production') }}
     runs-on: >-
       ${{ inputs.runner != '' && inputs.runner
        || inputs.environment_name == 'production' && 'arc-shared-prod'

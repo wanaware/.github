@@ -18,11 +18,16 @@ runs:
       env:
         COLLECTION: ${{ github.action_path }}/readonly.postman_collection.json
       run: |
-        # Second line of defence next to the collection's own guard: refuse to run at all if any
-        # request is not a GET or a POST, or any body mentions a mutation or subscription.
+        # Second line of defence next to the collection's own guard, same rule: refuse to run at
+        # all unless every request is a GET, or a POST whose raw JSON body holds a GraphQL query
+        # (no mutation or subscription).
         bad=$(jq -r '[.. | objects | select(has("request")) | .request]
-          | map(select((.method != "GET" and .method != "POST")
-              or ((.body.raw // "") | test("\\b(mutation|subscription)\\b"; "i"))))
+          | map(select(
+              if .method == "GET" then false
+              elif .method == "POST" then
+                ((.body.raw // "") | (fromjson? | objects | .query | strings) // "") as $q
+                | ($q | test("^\\s*(query\\b|\\{)") | not) or ($q | test("\\b(mutation|subscription)\\b"; "i"))
+              else true end))
           | length' "$COLLECTION")
         if [ "$bad" != "0" ]; then
           echo "::error::readonly.postman_collection.json has $bad request(s) that could write"
@@ -42,7 +47,14 @@ runs:
       run: |
         extra=()
         if [ -n "$SMOKE_RESOLVE" ]; then
-          for pair in ${SMOKE_RESOLVE//,/ }; do echo "::add-mask::${pair#*=}"; done
+          for pair in ${SMOKE_RESOLVE//,/ }; do
+            # A malformed pair would silently fall back to public DNS: refuse it.
+            if ! [[ "$pair" =~ ^[A-Za-z0-9.-]+=[0-9A-Fa-f.:]+$ ]]; then
+              echo "::error::resolve: '${pair%%=*}=…' is not host=ip"
+              exit 1
+            fi
+            echo "::add-mask::${pair#*=}"
+          done
           export NODE_OPTIONS="--require $ACTION_PATH/resolve.js"
           extra=(--insecure)
         else

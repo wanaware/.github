@@ -61,7 +61,7 @@ on:
         type: boolean
     outputs:
       image:
-        description: 'Image pushed, without tag or digest'
+        description: 'Image pushed, without tag or digest. Empty when it contains a masked env value (GitHub drops such outputs), so deployment.yaml rebuilds it'
         value: ${{ jobs.push-to-shared.outputs.image }}
       digest:
         description: 'Digest of the pushed image (empty if the push failed)'

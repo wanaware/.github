@@ -1,0 +1,62 @@
+[
+  {
+    "service": "uas",
+    "host": "uas.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "subscription-manager",
+    "host": "subscription.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "notification-manager",
+    "host": "notification.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "function-integrator",
+    "host": "function.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "fleet-manager",
+    "host": "fleet.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "worker-service",
+    "host": "worker.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "dead-letter-queue-service",
+    "host": "dlqs.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "integrator-proxy-service",
+    "host": "integrator.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "layered-config-registry",
+    "host": "lcr.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "worker-proxy-service",
+    "host": "workerproxy.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "catalog-bulk-uploader",
+    "host": "catalogupload.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "asset-bulk-uploader",
+    "host": "bulkupload.api.wanaware.com",
+    "health": true
+  }
+]

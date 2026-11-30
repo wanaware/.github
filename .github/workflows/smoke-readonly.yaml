@@ -1,0 +1,30 @@
+name: Read-only Smoke Tests
+
+# Runs the read-only smoke suite (.github/actions/smoke-readonly) against staging or production
+# by hand. Deploys run the same suite from deployment.yaml right after a staging or production
+# rollout. Every check is non-mutating: GET /health and an anonymous GraphQL query.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment_name:
+        description: "Environment to check"
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Read-only smoke (${{ inputs.environment_name }})
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/smoke-readonly
+        with:
+          environment_name: ${{ inputs.environment_name }}

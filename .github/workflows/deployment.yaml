@@ -400,6 +400,24 @@ jobs:
         if: ${{ inputs.upload_release_files && !inputs.generate_docs }}
         run: gcloud storage cp -r output-folder/* gs://${{ env.BUCKET_NAME }}/${{ inputs.service_name }}/
 
+  # Read-only smoke tests of every public API host after a staging or production rollout
+  # (ISO 27001 A.8.29). Non-mutating only: GET /health and an anonymous GraphQL query that must
+  # be refused. A failure turns the run red after the rollout; it does not roll anything back.
+  smoke-readonly:
+    name: Read-only Smoke Tests
+    needs: deploy
+    if: ${{ inputs.deploy_type == 'gke' && (inputs.environment_name == 'staging' || inputs.environment_name == 'production') }}
+    runs-on: >-
+      ${{ inputs.runner != '' && inputs.runner
+       || inputs.environment_name == 'production' && 'arc-shared-prod'
+       || 'arc-shared-stage' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: WanAware/.github/.github/actions/smoke-readonly@prod
+        with:
+          environment_name: ${{ inputs.environment_name }}
+
   # Optional, best-effort push of the service image to the shared GCP project so
   # the wanaware-operator can pull and run it. Kept as a separate job calling a
   # separate workflow so it is fully isolated from the deploy job above: it runs

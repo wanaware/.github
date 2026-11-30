@@ -1,0 +1,46 @@
+name: 'Read-only smoke tests'
+description: 'Non-mutating newman checks of every public API host in staging or production: /health where a service has one, and an anonymous GraphQL query that must be refused.'
+
+inputs:
+  environment_name:
+    description: 'staging or production (picks data/<environment_name>.json)'
+    required: true
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Check the suite is read-only
+      shell: bash
+      env:
+        COLLECTION: ${{ github.action_path }}/readonly.postman_collection.json
+      run: |
+        # Second line of defence next to the collection's own guard: refuse to run at all if any
+        # request is not a GET or a POST, or any body mentions a mutation or subscription.
+        bad=$(jq -r '[.. | objects | select(has("request")) | .request]
+          | map(select((.method != "GET" and .method != "POST")
+              or ((.body.raw // "") | test("\\b(mutation|subscription)\\b"; "i"))))
+          | length' "$COLLECTION")
+        if [ "$bad" != "0" ]; then
+          echo "::error::readonly.postman_collection.json has $bad request(s) that could write"
+          exit 1
+        fi
+
+    - name: Install Newman
+      shell: bash
+      run: npm install -g --ignore-scripts newman@6.2.3
+
+    - name: Run read-only smoke tests
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        ENVIRONMENT_NAME: ${{ inputs.environment_name }}
+      run: |
+        data="$ACTION_PATH/data/$ENVIRONMENT_NAME.json"
+        if [ ! -f "$data" ]; then
+          echo "::error::no smoke data for environment '$ENVIRONMENT_NAME' (staging or production)"
+          exit 1
+        fi
+        newman run "$ACTION_PATH/readonly.postman_collection.json" \
+          --iteration-data "$data" \
+          --timeout-request 15000 \
+          --reporters cli

@@ -1,0 +1,127 @@
+{
+  "info": {
+    "name": "Read-only smoke",
+    "description": "Non-mutating checks of every public API host after a staging or production deploy (ISO 27001 A.8.29). One iteration per row of data/<environment>.json. Never add a request that writes: the collection guard refuses anything but GET and GraphQL queries.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Read-only guard: every request in this collection must be a GET, or a POST whose GraphQL",
+          "// document is a query. Anything else is skipped and fails the run, so the suite can never",
+          "// create, change or delete data on staging or production.",
+          "const method = pm.request.method.toUpperCase();",
+          "let problem = null;",
+          "if (method === 'POST') {",
+          "  let doc = '';",
+          "  try {",
+          "    doc = JSON.parse(pm.variables.replaceIn(pm.request.body ? pm.request.body.raw : '')).query || '';",
+          "  } catch (e) {",
+          "    problem = 'POST body is not GraphQL JSON';",
+          "  }",
+          "  if (!problem && (/\\b(mutation|subscription)\\b/i.test(doc) || !/^\\s*(query\\b|\\{)/.test(doc))) {",
+          "    problem = 'only GraphQL queries are allowed';",
+          "  }",
+          "} else if (method !== 'GET') {",
+          "  problem = 'method ' + method + ' is not allowed';",
+          "}",
+          "if (problem) {",
+          "  pm.test('read-only guard: ' + pm.info.requestName, function () {",
+          "    throw new Error('read-only smoke: ' + problem);",
+          "  });",
+          "  pm.execution.skipRequest();",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "health",
+      "event": [
+        {
+          "listen": "prerequest",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// Only services that expose /health are checked here.",
+              "if (!pm.iterationData.get('health')) { pm.execution.skipRequest(); }"
+            ]
+          }
+        },
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(pm.iterationData.get('service') + ' /health is 200', function () {",
+              "  pm.response.to.have.status(200);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "https://{{host}}/health",
+          "protocol": "https",
+          "host": [
+            "{{host}}"
+          ],
+          "path": [
+            "health"
+          ]
+        }
+      }
+    },
+    {
+      "name": "anonymous query is refused",
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "// An anonymous query must be refused: proves the service is up behind its public host and",
+              "// its auth gate holds. Services answer 401, or 200 with an auth error and no data.",
+              "pm.test(pm.iterationData.get('service') + ' refuses an anonymous query', function () {",
+              "  pm.expect(pm.response.code).to.be.oneOf([200, 401]);",
+              "  const body = pm.response.json();",
+              "  pm.expect(body.data == null, 'no data returned').to.be.true;",
+              "  pm.expect(body.errors[0].message).to.match(/unauthenticated|authorization header missing/);",
+              "});"
+            ]
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"query\":\"{ __typename }\"}"
+        },
+        "url": {
+          "raw": "https://{{host}}/graphql",
+          "protocol": "https",
+          "host": [
+            "{{host}}"
+          ],
+          "path": [
+            "graphql"
+          ]
+        }
+      }
+    }
+  ]
+}

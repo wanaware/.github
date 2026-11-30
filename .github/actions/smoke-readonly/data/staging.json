@@ -1,0 +1,67 @@
+[
+  {
+    "service": "uas",
+    "host": "uas.stage.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "subscription-manager",
+    "host": "subscription.stage.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "notification-manager",
+    "host": "notification.stage.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "function-integrator",
+    "host": "function.stage.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "fleet-manager",
+    "host": "fleet.stage.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "worker-service",
+    "host": "worker.stage.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "dead-letter-queue-service",
+    "host": "dlqs.stage.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "integrator-proxy-service",
+    "host": "integrator.stage.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "layered-config-registry",
+    "host": "lcr.stage.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "pulse",
+    "host": "pulse.stage.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "worker-proxy-service",
+    "host": "workerproxy.stage.api.wanaware.com",
+    "health": false
+  },
+  {
+    "service": "catalog-bulk-uploader",
+    "host": "catalogupload.stage.api.wanaware.com",
+    "health": true
+  },
+  {
+    "service": "asset-bulk-uploader",
+    "host": "bulkupload.stage.api.wanaware.com",
+    "health": true
+  }
+]

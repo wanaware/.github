@@ -5,6 +5,10 @@ inputs:
   environment_name:
     description: 'staging or production (picks data/<environment_name>.json)'
     required: true
+  resolve:
+    description: 'Optional "host=ip,host=ip": send those public hostnames to the given IPs (e.g. the ingress IPs while Cloudflare is down), keeping URL, Host and TLS SNI. Origin certs are not publicly trusted, so this mode skips TLS verification. The IPs are masked in the log; never commit them to this public repo.'
+    required: false
+    default: ''
 
 runs:
   using: 'composite'
@@ -34,7 +38,16 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         ENVIRONMENT_NAME: ${{ inputs.environment_name }}
+        SMOKE_RESOLVE: ${{ inputs.resolve }}
       run: |
+        extra=()
+        if [ -n "$SMOKE_RESOLVE" ]; then
+          for pair in ${SMOKE_RESOLVE//,/ }; do echo "::add-mask::${pair#*=}"; done
+          export NODE_OPTIONS="--require $ACTION_PATH/resolve.js"
+          extra=(--insecure)
+        else
+          unset SMOKE_RESOLVE
+        fi
         data="$ACTION_PATH/data/$ENVIRONMENT_NAME.json"
         if [ ! -f "$data" ]; then
           echo "::error::no smoke data for environment '$ENVIRONMENT_NAME' (staging or production)"
@@ -43,4 +56,5 @@ runs:
         newman run "$ACTION_PATH/readonly.postman_collection.json" \
           --iteration-data "$data" \
           --timeout-request 15000 \
-          --reporters cli
+          --reporters cli \
+          "${extra[@]}"

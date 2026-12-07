@@ -16,7 +16,7 @@ jobs:
     name: Validate PR Title
     # In-house ARC (dev cluster runners) — no GitHub-hosted execution. PR checks aren't tied to
     # an env, so they use arc-shared-dev.
-    runs-on: arc-shared-dev
+    runs-on: ${{ startsWith(github.event_name, 'pull_request') && 'arc-shared-dev-pr' || 'arc-shared-dev' }}
     if: ${{ !contains(fromJson('["portal-backend", "portal-frontend", "solution-deployment-platform", "azure-integrator", "gcp-integrator-shell-setup", "wanaware-doc"]'), github.event.repository.name) }}
 
     steps:
@@ -98,7 +98,7 @@ jobs:
   validate-pr-description:
     name: Validate PR Description
     # In-house ARC (dev cluster runners) — no GitHub-hosted execution.
-    runs-on: arc-shared-dev
+    runs-on: ${{ startsWith(github.event_name, 'pull_request') && 'arc-shared-dev-pr' || 'arc-shared-dev' }}
     if: ${{ !contains(fromJson('["portal-backend", "portal-frontend", "solution-deployment-platform", "azure-integrator", "gcp-integrator-shell-setup", "wanaware-doc"]'), github.event.repository.name) }}
 
     steps:

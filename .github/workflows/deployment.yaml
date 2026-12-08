@@ -341,17 +341,26 @@ jobs:
           # The image name is rebuilt here exactly as shared-registry-push.yaml builds it, not
           # taken from push-core-image's `image` output: GitHub drops a job output that contains
           # any masked value, and the runner hook masks the env's registry, project and the
-          # service's own name, all of which are in the image name. The digest passes through.
+          # service's own name, all of which are in the image name. The digest can be dropped as
+          # well; then it is read from the registry by the sha-<commit> tag shared-registry-push adds.
           PUSHED_IMAGE="${CORE_IMAGE_REPOSITORY:-us-central1-docker.pkg.dev/wanaware-core-shared/threeport}/$IMAGE_PATH"
-          if [ -z "$PUSHED_DIGEST" ]; then
-            echo "::error::no digest from push-core-image for $PUSHED_IMAGE"
-            exit 1
-          fi
           # Core on a Threeport cluster only ever runs images from wanaware-core-shared.
           case "$PUSHED_IMAGE" in
             *-docker.pkg.dev/wanaware-core-shared/*) ;;
             *) echo "::error::refusing to pin $PUSHED_IMAGE: Core images on a Threeport cluster must come from wanaware-core-shared"; exit 1 ;;
           esac
+          if [ -z "$PUSHED_DIGEST" ]; then
+            echo "::notice::push-core-image digest output was dropped (masked value); looking up $PUSHED_IMAGE:sha-$GITHUB_SHA by tag"
+            PUSHED_DIGEST=$(gcloud artifacts docker images describe "$PUSHED_IMAGE:sha-$GITHUB_SHA" --format='value(image_summary.digest)' || true)
+          fi
+          if [ -z "$PUSHED_DIGEST" ]; then
+            echo "::error::no digest from push-core-image for $PUSHED_IMAGE"
+            exit 1
+          fi
+          if ! [[ "$PUSHED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::unexpected digest '$PUSHED_DIGEST' for $PUSHED_IMAGE"
+            exit 1
+          fi
 
           IMAGE="$PUSHED_IMAGE@$PUSHED_DIGEST"
           PATCH=$(jq -cn --argjson f "$FIELD" --arg img "$IMAGE" '{spec: ({} | setpath($f + ["image"]; $img))}')

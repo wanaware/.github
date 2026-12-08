@@ -389,7 +389,7 @@ jobs:
       - name: Set up Go for private modules
         if: ${{ inputs.generate_docs }}
         run: |
-          git config --global url."https://$GH_ACCESS_TOKEN@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:$GH_ACCESS_TOKEN@github.com/".insteadOf "https://github.com/"
 
       - name: Install graphdoc
         if: ${{ inputs.generate_docs }}

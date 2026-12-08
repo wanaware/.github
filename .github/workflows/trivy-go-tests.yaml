@@ -32,7 +32,7 @@ jobs:
     name: Run Trivy Scan and Go Tests
     # In-house ARC. PR-time checks aren't tied to an env yet, so they run on the dev cluster's
     # runners (arc-shared-dev). Nothing runs on GitHub-hosted runners.
-    runs-on: arc-shared-dev
+    runs-on: ${{ startsWith(github.event_name, 'pull_request') && 'arc-shared-dev-pr' || 'arc-shared-dev' }}
     environment: development
 
     steps:
@@ -42,7 +42,7 @@ jobs:
       - name: Set up Go environment for private repo access
         if: ${{ inputs.run_go_tests }}
         run: |
-          git config --global url."https://$GH_ACCESS_TOKEN@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:$GH_ACCESS_TOKEN@github.com/".insteadOf "https://github.com/"
           go env -w GOPRIVATE=github.com/wanaware/*
 
       - name: Download Go Modules

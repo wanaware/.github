@@ -464,7 +464,7 @@ jobs:
       # --- Go private module access ---
       - name: Set up Go environment for private repo access
         run: |
-          git config --global url."https://$GH_ACCESS_TOKEN@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:$GH_ACCESS_TOKEN@github.com/".insteadOf "https://github.com/"
 
       - name: Download Go Modules
         if: ${{ inputs.multi_service == '' }}
@@ -776,7 +776,7 @@ jobs:
           fi
 
       - name: Comment Integration Test Results on PR
-        if: ${{ always() && inputs.test_runner_script == '' }}
+        if: ${{ always() && inputs.test_runner_script == '' && github.event_name == 'pull_request' }}
         run: |
           echo '### Integration Test Results' > comment_integration_tests.md
           if [ "$NEWMAN_FAILED" == "true" ]; then

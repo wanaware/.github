@@ -42,7 +42,7 @@ jobs:
       - name: Set up Go environment for private repo access
         if: ${{ inputs.run_go_tests }}
         run: |
-          git config --global url."https://$GH_ACCESS_TOKEN@github.com/".insteadOf "https://github.com/"
+          git config --global url."https://x-access-token:$GH_ACCESS_TOKEN@github.com/".insteadOf "https://github.com/"
           go env -w GOPRIVATE=github.com/wanaware/*
 
       - name: Download Go Modules

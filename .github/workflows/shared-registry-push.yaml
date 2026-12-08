@@ -205,6 +205,7 @@ jobs:
           tags: |
             ${{ steps.target.outputs.image }}:latest
             ${{ steps.target.outputs.image }}:${{ steps.timestamp.outputs.value }}
+            ${{ steps.target.outputs.image }}:sha-${{ github.sha }}
           build-args: |
             GH_ACCESS_TOKEN=${{ env.GH_ACCESS_TOKEN }}
             GIT_SHA=${{ github.sha }}
@@ -224,7 +225,7 @@ jobs:
           CORE: ${{ inputs.core }}
         run: |
           if [[ "$PUSH_OUTCOME" == "success" ]]; then
-            echo "Pushed to shared registry: $BASE:latest, $BASE:$TIMESTAMP_TAG ($DIGEST)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Pushed to shared registry: $BASE:latest, $BASE:$TIMESTAMP_TAG, $BASE:sha-$GITHUB_SHA ($DIGEST)" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$CORE" == "true" ]]; then
             echo "::error title=Core image push failed::Could not build, scan or push $BASE (push outcome: $PUSH_OUTCOME). The Core deploy does not run."
           else

@@ -812,9 +812,11 @@ jobs:
       # an unexplained error from whichever request needed it later.
       - name: Dump server log on failure
         if: failure()
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
         run: |
           # Single-server mode writes server.log inside working_directory.
-          for f in "${{ inputs.working_directory }}/server.log" services/*/server.log; do
+          for f in "$WORKING_DIRECTORY/server.log" services/*/server.log nats-server.log; do
             [ -f "$f" ] || continue
             echo "::group::$f"
             tail -n 200 "$f"

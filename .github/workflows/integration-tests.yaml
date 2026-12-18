@@ -622,6 +622,7 @@ jobs:
           GOPRIVATE: github.com/wanaware
           DB_HOST: "127.0.0.1"
 
+      # server.log is printed by "Dump server log on failure".
       - name: Wait for API server to be reachable
         if: ${{ inputs.multi_service == '' }}
         run: |
@@ -632,12 +633,15 @@ jobs:
               echo "API server is reachable!"
               exit 0
             fi
+            if ! kill -0 "$API_PID" 2>/dev/null; then
+              echo "API server process $API_PID exited during startup"
+              exit 1
+            fi
             echo "Attempt $i failed. Waiting ${wait_time}s..."
             sleep $wait_time
             wait_time=$((wait_time * 2))
           done
           echo "API server did not become reachable in time"
-          cat server.log
           exit 1
 
       # --- Newman tests ---
@@ -808,8 +812,11 @@ jobs:
       # an unexplained error from whichever request needed it later.
       - name: Dump server log on failure
         if: failure()
+        env:
+          WORKING_DIRECTORY: ${{ inputs.working_directory }}
         run: |
-          for f in server.log services/*/server.log; do
+          # Single-server mode writes server.log inside working_directory.
+          for f in "$WORKING_DIRECTORY/server.log" services/*/server.log nats-server.log; do
             [ -f "$f" ] || continue
             echo "::group::$f"
             tail -n 200 "$f"

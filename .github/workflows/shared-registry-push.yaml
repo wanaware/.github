@@ -96,7 +96,7 @@ jobs:
       digest: ${{ steps.build_push.outputs.digest }}
       tag: ${{ steps.timestamp.outputs.value }}
 
-    # Keeps GH_ACCESS_TOKEN (a build arg and secret) out of build-push-action's job summary and
+    # Keeps GH_ACCESS_TOKEN (a build-arg) out of build-push-action's job summary and
     # build-record artifact. See the matching block in deployment.yaml.
     env:
       DOCKER_BUILD_SUMMARY: "false"

@@ -274,6 +274,9 @@ jobs:
           build-args: |
             GH_ACCESS_TOKEN=${{ env.GH_ACCESS_TOKEN }}
             GIT_SHA=${{ github.sha }}
+          # For Dockerfiles that mount the module token instead of taking the build arg.
+          secrets: |
+            gh_access_token=${{ env.GH_ACCESS_TOKEN }}
 
       - name: Run Trivy vulnerability scanner on image
         if: ${{ inputs.deploy_type != 'release-only' }}
@@ -299,6 +302,9 @@ jobs:
           build-args: |
             GH_ACCESS_TOKEN=${{ env.GH_ACCESS_TOKEN }}
             GIT_SHA=${{ github.sha }}
+          # For Dockerfiles that mount the module token instead of taking the build arg.
+          secrets: |
+            gh_access_token=${{ env.GH_ACCESS_TOKEN }}
 
       # --- GKE deploy ---
       - name: Get GKE Credentials

@@ -23,7 +23,7 @@ name: Push Image to Shared Registry
 # It rebuilds from source rather than retagging the deploy job's image because
 # that image is only loaded into the deploy runner's local docker daemon, and
 # pulling it instead would require authenticating to the WanAware registry here.
-# The build is identical (same context, Dockerfile and build-args), so the
+# The build is identical (same context, Dockerfile, build-args and secrets), so the
 # resulting image matches what deployment.yaml ships.
 
 on:
@@ -96,7 +96,7 @@ jobs:
       digest: ${{ steps.build_push.outputs.digest }}
       tag: ${{ steps.timestamp.outputs.value }}
 
-    # Keeps GH_ACCESS_TOKEN (a build-arg) out of build-push-action's job summary and
+    # Keeps GH_ACCESS_TOKEN (a build arg and secret) out of build-push-action's job summary and
     # build-record artifact. See the matching block in deployment.yaml.
     env:
       DOCKER_BUILD_SUMMARY: "false"
@@ -181,6 +181,9 @@ jobs:
           build-args: |
             GH_ACCESS_TOKEN=${{ env.GH_ACCESS_TOKEN }}
             GIT_SHA=${{ github.sha }}
+          # For Dockerfiles that mount the module token instead of taking the build arg.
+          secrets: |
+            gh_access_token=${{ env.GH_ACCESS_TOKEN }}
 
       - name: Run Trivy vulnerability scanner on image
         if: ${{ inputs.core }}
@@ -209,6 +212,9 @@ jobs:
           build-args: |
             GH_ACCESS_TOKEN=${{ env.GH_ACCESS_TOKEN }}
             GIT_SHA=${{ github.sha }}
+          # For Dockerfiles that mount the module token instead of taking the build arg.
+          secrets: |
+            gh_access_token=${{ env.GH_ACCESS_TOKEN }}
 
       # Surface the result. Because the push is best-effort, the job goes green
       # even when it fails, so without an explicit warning a stale shared

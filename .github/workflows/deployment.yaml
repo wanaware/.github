@@ -203,7 +203,7 @@ jobs:
       id-token: write
 
     # build-push-action v6+ writes every build input (build-args included) to the job
-    # summary and uploads a build-record artifact. GH_ACCESS_TOKEN is a build-arg and comes
+    # summary and uploads a build-record artifact. GH_ACCESS_TOKEN is a build arg and secret and comes
     # from the runner's Keeper env rather than a GitHub secret, so nothing guarantees it is
     # masked there. Both features are off to keep the token out of summaries and artifacts.
     env:

@@ -441,20 +441,31 @@ jobs:
           TAG="${ENV}-${DATE}-${SHORTSHA}"
           TITLE="[$ENV] $DATE"
 
-          if git tag -l "$ENV-*-$SHORTSHA" | grep -q .; then
+          # Several deploy workflows of one repo can run for the same commit at
+          # once, so another one may create the release first: then use it.
+          EXISTING_TAG=$(git tag -l "$ENV-*-$SHORTSHA" | head -n 1)
+          if [[ -n "$EXISTING_TAG" ]]; then
             echo "Release already exists for this commit, skipping."
+            TAG="$EXISTING_TAG"
           else
+            PRERELEASE_FLAG=()
             if [[ "$IS_PRERELEASE" == "true" ]]; then
-              gh release create "$TAG" \
-                --target ${{ github.ref_name }} \
-                --title "$TITLE" \
-                --generate-notes \
-                --prerelease
-            else
-              gh release create "$TAG" \
-                --target ${{ github.ref_name }} \
-                --title "$TITLE" \
-                --generate-notes
+              PRERELEASE_FLAG=(--prerelease)
+            fi
+            if ! gh release create "$TAG" \
+              --target ${{ github.ref_name }} \
+              --title "$TITLE" \
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"; then
+              sleep 5
+              git fetch --tags --force --prune --quiet
+              EXISTING_TAG=$(git tag -l "$ENV-*-$SHORTSHA" | head -n 1)
+              if [[ -z "$EXISTING_TAG" ]]; then
+                echo "::error::could not create the release $TAG"
+                exit 1
+              fi
+              echo "Another workflow created the release for this commit ($EXISTING_TAG), skipping."
+              TAG="$EXISTING_TAG"
             fi
           fi
 
